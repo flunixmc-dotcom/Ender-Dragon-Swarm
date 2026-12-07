@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "dragonswarm",
+  "version": "0.1.0",
+  "name": "Ender Dragon Swarm",
+  "description": "Hundreds of flocking ender dragons with budgeted heavy features.",
+  "authors": ["you"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["com.dragonswarm.SwarmMod"]
+  },
+  "mixins": ["dragonswarm.mixins.json"],
+  "depends": {
+    "minecraft": ">=26.3",
+    "fabricloader": "*",
+    "fabric-api": "*",
+    "java": ">=25"
+  }
+}

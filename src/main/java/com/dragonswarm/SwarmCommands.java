@@ -1,0 +1,218 @@
+package com.dragonswarm;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.LongArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
+import net.minecraft.commands.CommandBuildContext;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
+import net.minecraft.commands.arguments.coordinates.Vec3Argument;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.List;
+import java.util.function.Predicate;
+
+import static net.minecraft.commands.Commands.argument;
+import static net.minecraft.commands.Commands.literal;
+
+/** Brigadier registration. Everything needs permission level 2. */
+public final class SwarmCommands {
+    private SwarmCommands() {}
+
+    /** Permission level 2. If this does not compile on 26.3, use the template's permission helper. */
+    private static Predicate<CommandSourceStack> perm() {
+        return Commands.hasPermission(Commands.LEVEL_GAMEMASTERS);
+    }
+
+    public static void register(CommandDispatcher<CommandSourceStack> d, CommandBuildContext ctx, Commands.CommandSelection env) {
+        // /enderdragon also hosts copies of the other commands, so if /range clashes with another
+        // mod you can use /enderdragon range ... instead.
+        d.register(literal("enderdragon").requires(perm())
+                .then(spawn())
+                .then(literal("freeze").executes(c -> freeze(c, true)))
+                .then(literal("unfreeze").executes(c -> freeze(c, false)))
+                .then(literal("despawn")
+                        .executes(c -> despawn(c, null))
+                        .then(argument("count", IntegerArgumentType.integer(1))
+                                .executes(c -> despawn(c, IntegerArgumentType.getInteger(c, "count")))))
+                .then(literal("status").executes(SwarmCommands::status))
+                .then(literal("portal").executes(c -> {
+                    SwarmManager m = SwarmMod.manager();
+                    if (m != null) m.forceOpenPortal();
+                    return 1;
+                }))
+                .then(parentnumber())
+                .then(range())
+                .then(globalrandom()));
+        d.register(parentnumber());
+        d.register(range());
+        d.register(globalrandom());
+    }
+
+    // ---- /enderdragon spawn <count> [<x y z>] [triangle|crammed] [layoutSeed] -----------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> spawn() {
+        RequiredArgumentBuilder<CommandSourceStack, Integer> count = argument("count", IntegerArgumentType.integer(1, 500));
+        count.executes(c -> doSpawn(c, null, "triangle", 0));
+        // spawn <count> <layout> [seed]
+        count.then(layoutArg().executes(c -> doSpawn(c, null, StringArgumentType.getString(c, "layout"), 0))
+                .then(argument("layoutSeed", LongArgumentType.longArg())
+                        .executes(c -> doSpawn(c, null, StringArgumentType.getString(c, "layout"), LongArgumentType.getLong(c, "layoutSeed")))));
+        // spawn <count> <x y z> [layout] [seed]
+        count.then(argument("pos", Vec3Argument.vec3())
+                .executes(c -> doSpawn(c, Vec3Argument.getVec3(c, "pos"), "triangle", 0))
+                .then(layoutArg().executes(c -> doSpawn(c, Vec3Argument.getVec3(c, "pos"), StringArgumentType.getString(c, "layout"), 0))
+                        .then(argument("layoutSeed", LongArgumentType.longArg())
+                                .executes(c -> doSpawn(c, Vec3Argument.getVec3(c, "pos"), StringArgumentType.getString(c, "layout"), LongArgumentType.getLong(c, "layoutSeed"))))));
+        return literal("spawn").then(count);
+    }
+
+    private static RequiredArgumentBuilder<CommandSourceStack, String> layoutArg() {
+        return argument("layout", StringArgumentType.word())
+                .suggests((c, b) -> SharedSuggestionProvider.suggest(List.of("triangle", "crammed"), b));
+    }
+
+    private static int doSpawn(CommandContext<CommandSourceStack> c, Vec3 pos, String layout, long layoutSeed) {
+        SwarmManager m = need(c);
+        if (m == null) return 0;
+        if (!layout.equals("triangle") && !layout.equals("crammed")) {
+            c.getSource().sendFailure(Component.literal("Layout must be triangle or crammed"));
+            return 0;
+        }
+        ServerLevel end = c.getSource().getServer().getLevel(Level.END);
+        if (end == null) return 0;
+        int want = IntegerArgumentType.getInteger(c, "count");
+        int got = m.enqueueSpawn(end, pos == null ? null : new V3(pos.x, pos.y, pos.z), layout.equals("crammed"), layoutSeed, want);
+        msg(c, "Spawning " + got + " dragons" + (got < want ? " (capped at " + m.cfg.totalDragonCap + ")" : "") + ". Alive+queued: " + m.alive());
+        return got;
+    }
+
+    private static int freeze(CommandContext<CommandSourceStack> c, boolean f) {
+        SwarmManager m = need(c);
+        if (m == null) return 0;
+        m.setFrozen(f);
+        msg(c, f ? "Swarm frozen (damage still applies)." : "Swarm unfrozen.");
+        return 1;
+    }
+
+    private static int despawn(CommandContext<CommandSourceStack> c, Integer n) {
+        SwarmManager m = need(c);
+        if (m == null) return 0;
+        int r = m.despawn(n);
+        msg(c, "Despawned " + r + " dragons silently.");
+        return r;
+    }
+
+    private static int status(CommandContext<CommandSourceStack> c) {
+        SwarmManager m = need(c);
+        if (m == null) return 0;
+        msg(c, "alive=" + m.alive() + " queued=" + m.pendingCount() + " groups=" + m.groupCount()
+                + " totalSpawned=" + m.state.totalSpawned + " kills=" + m.state.kills
+                + " epoch=" + m.state.epoch + " seed=" + m.state.seed + " frozen=" + m.state.frozen);
+        return 1;
+    }
+
+    // ---- /parentnumber ------------------------------------------------------------------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> parentnumber() {
+        return literal("parentnumber").requires(perm())
+                .then(literal("size").then(argument("value", IntegerArgumentType.integer(3, 500)).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.cfg.groupSize = IntegerArgumentType.getInteger(c, "value");
+                    msg(c, "Group size " + m.cfg.groupSize + " (applies to new spawns; existing groups rebalance gradually).");
+                    return 1;
+                })))
+                .then(literal("group_offset").then(argument("value", IntegerArgumentType.integer(0, 20)).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.cfg.groupOffset = IntegerArgumentType.getInteger(c, "value");
+                    msg(c, m.cfg.groupOffset == 0 ? "Shuffling disabled (single-swarm mode)." : "Shuffle multiplier " + m.cfg.groupOffset);
+                    return 1;
+                })))
+                .then(literal("distance_offset").then(argument("value", IntegerArgumentType.integer(1, 300)).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.cfg.distanceOffset = IntegerArgumentType.getInteger(c, "value");
+                    msg(c, "Parent spread " + m.cfg.distanceOffset);
+                    return 1;
+                })));
+    }
+
+    // ---- /range -------------------------------------------------------------------------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> range() {
+        return literal("range").requires(perm())
+                .then(literal("center").then(argument("pos", Vec3Argument.vec3()).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    Vec3 p = Vec3Argument.getVec3(c, "pos");
+                    m.cfg.centerX = p.x;
+                    m.cfg.centerZ = p.z;
+                    msg(c, "Arena center set to " + (int) p.x + ", " + (int) p.z + " (Y is ignored).");
+                    return 1;
+                })))
+                .then(literal("offset").then(argument("value", IntegerArgumentType.integer(0, 200)).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.cfg.aimErrorRadius = IntegerArgumentType.getInteger(c, "value");
+                    msg(c, "Aim inaccuracy radius " + m.cfg.aimErrorRadius);
+                    return 1;
+                })))
+                .then(literal("size").then(argument("r", IntegerArgumentType.integer(20, 5000))
+                        .then(argument("up", IntegerArgumentType.integer(-64, 2000))
+                                .then(argument("down", IntegerArgumentType.integer(-512, 2000)).executes(c -> {
+                                    SwarmManager m = need(c);
+                                    if (m == null) return 0;
+                                    int up = IntegerArgumentType.getInteger(c, "up"), down = IntegerArgumentType.getInteger(c, "down");
+                                    if (up <= down) {
+                                        c.getSource().sendFailure(Component.literal("up must be greater than down"));
+                                        return 0;
+                                    }
+                                    m.cfg.radius = IntegerArgumentType.getInteger(c, "r");
+                                    m.cfg.topY = up;
+                                    m.cfg.bottomY = down;
+                                    msg(c, "Arena: radius " + m.cfg.radius + ", Y " + down + " to " + up + ". Outside dragons steer back gradually.");
+                                    return 1;
+                                })))));
+    }
+
+    // ---- /globalrandom [int] -------------------------------------------------------------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> globalrandom() {
+        return literal("globalrandom").requires(perm())
+                .executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    msg(c, "Seed: " + m.state.seed);
+                    return 1;
+                })
+                .then(argument("seed", IntegerArgumentType.integer()).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.setSeed(IntegerArgumentType.getInteger(c, "seed"));
+                    msg(c, "Seed set to " + m.state.seed + ". Epoch cycle restarted; stored cooldowns and transits are unchanged.");
+                    return 1;
+                }));
+    }
+
+    // ---- helpers ------------------------------------------------------------------------------
+
+    private static SwarmManager need(CommandContext<CommandSourceStack> c) {
+        SwarmManager m = SwarmMod.manager();
+        if (m == null) c.getSource().sendFailure(Component.literal("Swarm manager is not running."));
+        return m;
+    }
+
+    private static void msg(CommandContext<CommandSourceStack> c, String s) {
+        c.getSource().sendSuccess(() -> Component.literal("[Dragon Swarm] " + s), true);
+    }
+}
