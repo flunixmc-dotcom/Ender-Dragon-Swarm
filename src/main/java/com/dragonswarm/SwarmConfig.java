@@ -16,7 +16,7 @@ public final class SwarmConfig {
 
     // Chase
     public double chaseProbability = 0.4;
-    public double chaseMinY = 30, chaseMaxY = 60;   // no chase while every player is inside this Y band
+    public double chaseMinY = -30, chaseMaxY = 80;   // no chase while every player is inside this Y band
     public int chaseMinSec = 15, chaseMaxSec = 40;
 
     // Shuffle
@@ -49,7 +49,8 @@ public final class SwarmConfig {
 
     // Caps / death / xp
     public int totalDragonCap = 500;
-    public int deathTicksMin = 40, deathTicksMax = 60;
+    public int deathTicksMin = 200, deathTicksMax = 200;   // vanilla dragon death length
+    public boolean portalDependent = true;               // open the exit portal when the last dragon dies
     public int xpPerDragon = 500;
     public double crystalHealPerSecond = 2.0;
     public double weaponDamageMultiplier = 1.5;   // player damage to swarm dragons

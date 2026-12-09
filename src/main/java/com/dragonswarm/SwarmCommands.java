@@ -1,6 +1,7 @@
 package com.dragonswarm;
 
 import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.arguments.BoolArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.LongArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
@@ -14,6 +15,7 @@ import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.commands.arguments.coordinates.Vec3Argument;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
@@ -44,6 +46,17 @@ public final class SwarmCommands {
                         .then(argument("count", IntegerArgumentType.integer(1))
                                 .executes(c -> despawn(c, IntegerArgumentType.getInteger(c, "count")))))
                 .then(literal("status").executes(SwarmCommands::status))
+                .then(literal("followrange")
+                        .then(argument("minY", IntegerArgumentType.integer(-64, 2000))
+                                .then(argument("maxY", IntegerArgumentType.integer(-64, 2000)).executes(c -> {
+                                    SwarmManager m = need(c);
+                                    if (m == null) return 0;
+                                    m.cfg.chaseMinY = IntegerArgumentType.getInteger(c, "minY");
+                                    m.cfg.chaseMaxY = IntegerArgumentType.getInteger(c, "maxY");
+                                    msg(c, "Groups can chase you when you are below Y " + (int) m.cfg.chaseMinY
+                                            + " or above Y " + (int) m.cfg.chaseMaxY + ".");
+                                    return 1;
+                                }))))
                 .then(literal("portal").executes(c -> {
                     SwarmManager m = SwarmMod.manager();
                     if (m != null) m.forceOpenPortal();
@@ -51,10 +64,12 @@ public final class SwarmCommands {
                 }))
                 .then(parentnumber())
                 .then(range())
-                .then(globalrandom()));
+                .then(globalrandom())
+                .then(portalDependent()));
         d.register(parentnumber());
         d.register(range());
         d.register(globalrandom());
+        d.register(staticDragons());
     }
 
     // ---- /enderdragon spawn <count> [<x y z>] [triangle|crammed] [layoutSeed] -----------------
@@ -205,6 +220,149 @@ public final class SwarmCommands {
     }
 
     // ---- helpers ------------------------------------------------------------------------------
+
+    // ---- /enderdragon portaldependent [true|false] -------------------------------------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> portalDependent() {
+        return literal("portaldependent")
+                .executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    msg(c, "portaldependent = " + m.cfg.portalDependent);
+                    return 1;
+                })
+                .then(argument("value", BoolArgumentType.bool()).executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.cfg.portalDependent = BoolArgumentType.getBool(c, "value");
+                    msg(c, m.cfg.portalDependent
+                            ? "Portal dependent: the exit portal and egg open when the last dragon dies."
+                            : "Portal independent: dragons have nothing to do with the portal.");
+                    return 1;
+                }));
+    }
+
+    // ---- /enderdragonstatic <count> facing <direction> shape <shape> [spacing] [vertical] -------
+
+    private static final List<String> STATIC_DIRS = List.of("north", "south", "east", "west",
+            "northeast", "northwest", "southeast", "southwest", "me");
+    private static final List<String> STATIC_SHAPES = List.of("square", "circle", "triangle", "cube");
+
+    private static LiteralArgumentBuilder<CommandSourceStack> staticDragons() {
+        RequiredArgumentBuilder<CommandSourceStack, String> shape = argument("shape", StringArgumentType.word())
+                .suggests((c, b) -> SharedSuggestionProvider.suggest(STATIC_SHAPES, b));
+        shape.executes(c -> doStatic(c, 36, false));
+        shape.then(literal("vertical").executes(c -> doStatic(c, 36, true)));
+        shape.then(argument("spacing", IntegerArgumentType.integer(8, 200))
+                .executes(c -> doStatic(c, IntegerArgumentType.getInteger(c, "spacing"), false))
+                .then(literal("vertical").executes(c -> doStatic(c, IntegerArgumentType.getInteger(c, "spacing"), true))));
+        return literal("enderdragonstatic").requires(perm())
+                .then(literal("clear").executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    int n = m.clearStatic();
+                    msg(c, "Removed " + n + " static dragons (loaded ones only).");
+                    return n;
+                }))
+                .then(argument("count", IntegerArgumentType.integer(1, 300))
+                        .then(literal("facing")
+                                .then(argument("direction", StringArgumentType.word())
+                                        .suggests((c, b) -> SharedSuggestionProvider.suggest(STATIC_DIRS, b))
+                                        .then(literal("shape").then(shape)))));
+    }
+
+    private static int doStatic(CommandContext<CommandSourceStack> c, int spacing, boolean vertical)
+            throws com.mojang.brigadier.exceptions.CommandSyntaxException {
+        SwarmManager m = need(c);
+        if (m == null) return 0;
+        ServerPlayer player = c.getSource().getPlayerOrException();
+        int count = IntegerArgumentType.getInteger(c, "count");
+        String dir = StringArgumentType.getString(c, "direction").toLowerCase();
+        String shape = StringArgumentType.getString(c, "shape").toLowerCase();
+        if (!STATIC_DIRS.contains(dir) || !STATIC_SHAPES.contains(shape)) {
+            c.getSource().sendFailure(Component.literal("Direction: " + STATIC_DIRS + "  Shape: " + STATIC_SHAPES));
+            return 0;
+        }
+
+        Vec3 look = player.getLookAngle();
+        double lh = Math.hypot(look.x, look.z);
+        double lx = lh < 1e-4 ? 0 : look.x / lh, lz = lh < 1e-4 ? -1 : look.z / lh;
+        double fx, fz;
+        switch (dir) {
+            case "north" -> { fx = 0; fz = -1; }
+            case "south" -> { fx = 0; fz = 1; }
+            case "east" -> { fx = 1; fz = 0; }
+            case "west" -> { fx = -1; fz = 0; }
+            case "northeast" -> { fx = 0.7071; fz = -0.7071; }
+            case "northwest" -> { fx = -0.7071; fz = -0.7071; }
+            case "southeast" -> { fx = 0.7071; fz = 0.7071; }
+            case "southwest" -> { fx = -0.7071; fz = 0.7071; }
+            default -> { fx = -lx; fz = -lz; }       // "me": the dragons face you
+        }
+        // Dragon yaw convention: yaw = 180 - atan2(dx, dz) makes the head point along (dx, dz).
+        float yaw = (float) (180.0 - Math.toDegrees(Math.atan2(fx, fz)));
+        double rx = -fz, rz = fx;
+
+        boolean wall = vertical && !shape.equals("cube");
+        double ahead = wall ? 70 : 50;
+        double up = (wall || shape.equals("cube")) ? 15 : 35;
+        double cx = player.getX() + lx * ahead, cy = player.getY() + up, cz = player.getZ() + lz * ahead;
+
+        List<V3> pts = new java.util.ArrayList<>();
+        for (double[] q : staticPoints(shape, count, spacing, vertical)) {
+            pts.add(new V3(cx + rx * q[0] + fx * q[2], cy + q[1], cz + rz * q[0] + fz * q[2]));
+        }
+        int n = m.spawnStatic(c.getSource().getLevel(), pts, yaw);
+        msg(c, "Placed " + n + " static dragons (" + shape + (wall ? ", vertical" : "") + ") facing " + dir
+                + ". Remove them with /enderdragonstatic clear");
+        return n;
+    }
+
+    /** Local coordinates (right, up, forward) for each dragon. */
+    private static List<double[]> staticPoints(String shape, int n, double s, boolean vertical) {
+        List<double[]> out = new java.util.ArrayList<>();
+        switch (shape) {
+            case "square" -> {
+                int side = (int) Math.ceil(Math.sqrt(n) - 1e-9);
+                int rows = (int) Math.ceil(n / (double) side);
+                for (int i = 0; i < n; i++) {
+                    double u = (i % side - (side - 1) / 2.0) * s;
+                    double v = (i / side - (rows - 1) / 2.0) * s;
+                    out.add(vertical ? new double[]{u, v, 0} : new double[]{u, 0, v});
+                }
+            }
+            case "circle" -> {
+                double r = n == 1 ? 0 : Math.max(s, n * s / (2 * Math.PI));
+                for (int i = 0; i < n; i++) {
+                    double ang = 2 * Math.PI * i / n;
+                    double u = Math.cos(ang) * r, v = Math.sin(ang) * r;
+                    out.add(vertical ? new double[]{u, v, 0} : new double[]{u, 0, v});
+                }
+            }
+            case "triangle" -> {
+                int rowsN = 0;
+                while (rowsN * (rowsN + 1) / 2 < n) rowsN++;
+                int placed = 0;
+                for (int k = 0; k < rowsN && placed < n; k++) {
+                    int cnt = rowsN - k;
+                    for (int i = 0; i < cnt && placed < n; i++, placed++) {
+                        double u = (i - (cnt - 1) / 2.0) * s;
+                        double v = (k - (rowsN - 1) / 2.0) * s;   // widest row at the back / bottom, point at the front / top
+                        out.add(vertical ? new double[]{u, v, 0} : new double[]{u, 0, v});
+                    }
+                }
+            }
+            default -> {   // cube
+                int side = (int) Math.ceil(Math.cbrt(n) - 1e-9);
+                double h = (side - 1) / 2.0;
+                for (int i = 0; i < n; i++) {
+                    int x = i % side, y = (i / side) % side, z = i / (side * side);
+                    out.add(new double[]{(x - h) * s, (y - h) * s, (z - h) * s});
+                }
+            }
+        }
+        return out;
+    }
 
     private static SwarmManager need(CommandContext<CommandSourceStack> c) {
         SwarmManager m = SwarmMod.manager();

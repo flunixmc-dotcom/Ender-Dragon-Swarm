@@ -41,6 +41,8 @@ public final class SwarmState {
         }
         if (st == null) st = new SwarmState();
         if (st.cfgVersion < 2) { st.cfg = new SwarmConfig(); st.cfgVersion = 2; }   // pick up new defaults
+        if (st.cfgVersion < 3) { st.cfg.chaseMinY = -30; st.cfg.chaseMaxY = 80; st.cfgVersion = 3; }
+        if (st.cfgVersion < 4) { st.cfg.deathTicksMin = 200; st.cfg.deathTicksMax = 200; st.cfgVersion = 4; }
         if (st.cfg == null) st.cfg = new SwarmConfig();
         if (!st.seedInitialized) {
             st.seed = SwarmRandom.mix(System.nanoTime() ^ System.currentTimeMillis());

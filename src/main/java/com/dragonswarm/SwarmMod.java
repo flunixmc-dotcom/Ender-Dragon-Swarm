@@ -27,6 +27,11 @@ public class SwarmMod implements ModInitializer {
         return e.entityTags().contains(SwarmManager.TAG_SWARM);
     }
 
+    /** Visual-only dragons made by /enderdragonstatic. */
+    public static boolean isStatic(Entity e) {
+        return e.entityTags().contains(SwarmManager.TAG_STATIC);
+    }
+
     @Override
     public void onInitialize() {
         ServerLifecycleEvents.SERVER_STARTED.register(server -> manager = new SwarmManager(server));
@@ -43,6 +48,9 @@ public class SwarmMod implements ModInitializer {
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
             if (manager != null) manager.onJoin(handler.getPlayer());
         });
+        // Static (thumbnail) dragons cannot be hurt.
+        ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
+                !(entity instanceof EnderDragon && isStatic(entity)));
         // Extra damage from players (any weapon) against swarm dragons.
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
             if (manager == null || blocked || damageTaken <= 0) return;

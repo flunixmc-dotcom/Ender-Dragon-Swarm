@@ -43,6 +43,7 @@ public final class SwarmManager {
     public static final String TAG_NEXT = "swarm_ns";
     public static final String TAG_BREAKER = "swarm_breaker";
     public static final String TAG_CLOUD = "swarm_cloud";
+    public static final String TAG_STATIC = "swarm_static";
 
     private static final Set<Block> NEVER_BREAK = Set.of(Blocks.OBSIDIAN, Blocks.BEDROCK, Blocks.END_STONE,
             Blocks.END_PORTAL, Blocks.END_PORTAL_FRAME, Blocks.END_GATEWAY, Blocks.BARRIER);
@@ -351,6 +352,7 @@ public final class SwarmManager {
         if (unit(h4) < 0.35) p.cruiseY = cfg.bottomY + span * (0.2 + 0.55 * unit(mix(h4)));
         V3 w = bounds.waypoint(unit(h), unit(h2), 0.5);
         double y = p.cruiseY + (unit(h3) - 0.5) * 120;
+        y = Math.max(y, groundY(w.x(), w.z()) + 30);
         p.waypoint = bounds.clampPoint(new V3(w.x(), y, w.z()));
         p.nextWaypointTick = now + 20L * rangeInt(mix(h4), 15, 45);
         p.waypointEpoch = state.epoch;
@@ -375,6 +377,8 @@ public final class SwarmManager {
             V3 dir = capPitch(V3.turnToward(p.vel, desired, Math.toRadians(1.5) * 2), 0.55);
             p.vel = dir.mul(speed);
             p.pos = bounds.clampPoint(p.pos.add(p.vel.mul(2)));
+            double minAnchorY = groundY(p.pos.x(), p.pos.z()) + 25;
+            if (p.pos.y() < minAnchorY) p.pos = new V3(p.pos.x(), Math.min(minAnchorY, p.pos.y() + 1.0), p.pos.z());
         }
     }
 
@@ -435,7 +439,7 @@ public final class SwarmManager {
             sep[0] = sep[0].add(delta);
         });
 
-        V3 desired = want.add(sep[0].mul(1.2)).add(bounds.push(d.pos).mul(2.5));
+        V3 desired = want.add(sep[0].mul(1.2)).add(bounds.push(d.pos).mul(2.5)).add(terrainPush(level, d).mul(1.5));
 
         // Turn with a capped rate, then move at the dragon's speed.
         double maxAng = Math.toRadians(cfg.maxTurnDegPerTick) * step;
@@ -446,6 +450,10 @@ public final class SwarmManager {
         d.vel = dir.mul(sp);
 
         V3 np = d.pos.add(d.vel.mul(step));
+        if (solidAt(level, np)) {   // never move into a solid block: climb instead
+            np = d.pos.add(new V3(0, 0.6 * step, 0));
+            d.vel = new V3(d.vel.x() * 0.3, 0.6, d.vel.z() * 0.3);
+        }
         if (!bounds.inside(np)) {                // hard safety clamp, should rarely run
             np = bounds.clampPoint(np);
             d.vel = bounds.cancelOutward(np, d.vel);
@@ -764,6 +772,8 @@ public final class SwarmManager {
 
     private void startDeath(DragonData d, long now) {
         d.dying = true;
+        // Vanilla death sound (vanilla plays it for the whole dimension; 12.0 volume carries ~190 blocks).
+        d.entity.level().playSound(null, d.pos.x(), d.pos.y(), d.pos.z(), SoundEvents.ENDER_DRAGON_DEATH, SoundSource.HOSTILE, 12.0f, 1.0f);
         d.deathStart = now;
         d.deathLen = rangeInt(hash(state.seed, d.id, 0, P_DEATH), cfg.deathTicksMin, cfg.deathTicksMax);
         removeFromGroup(d);
@@ -783,7 +793,7 @@ public final class SwarmManager {
         giveXp(level, d, players);
         d.entity.discard();
         state.kills++;
-        if (alive() == 0 && state.totalSpawned > 0) openPortal(level);
+        if (cfg.portalDependent && alive() == 0 && state.totalSpawned > 0) openPortal(level);
         return true;
     }
 
@@ -853,6 +863,72 @@ public final class SwarmManager {
             }
         }
         throw new IllegalStateException("Could not find the ender dragon entity type in the registry");
+    }
+
+    /** True if the block at this point has a collision shape (island, player builds, ...). */
+    private boolean solidAt(ServerLevel level, V3 p) {
+        BlockPos bp = BlockPos.containing(p.x(), p.y(), p.z());
+        if (!level.hasChunkAt(bp)) return false;
+        BlockState st = level.getBlockState(bp);
+        return !st.isAir() && !st.getCollisionShape(level, bp).isEmpty();
+    }
+
+    /** Height of the highest block at x,z (or the arena floor if that chunk is not loaded). */
+    private double groundY(double x, double z) {
+        ServerLevel lvl = server.getLevel(Level.END);
+        if (lvl == null) return cfg.bottomY;
+        BlockPos bp = BlockPos.containing(x, 64, z);
+        if (!lvl.hasChunkAt(bp)) return cfg.bottomY;
+        return lvl.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) Math.floor(x), (int) Math.floor(z));
+    }
+
+    /** Steering away from blocks ahead of or below the dragon: mostly up, plus a little back. */
+    private V3 terrainPush(ServerLevel level, DragonData d) {
+        V3 dir = d.vel.norm();
+        if (dir.lenSq() < 0.5) return V3.ZERO;
+        V3 push = V3.ZERO;
+        double[] looks = {10, 22, 36};
+        for (int i = 0; i < looks.length; i++) {
+            if (solidAt(level, d.pos.add(dir.mul(looks[i])))) {
+                double w = 1.0 - i * 0.3;
+                push = push.add(new V3(0, 1.5 * w, 0)).add(new V3(-dir.x(), 0, -dir.z()).mul(1.0 * w));
+            }
+        }
+        if (solidAt(level, d.pos.add(new V3(0, -14, 0)))) push = push.add(new V3(0, 0.8, 0));
+        return push;
+    }
+
+    /** Visual-only dragons: no AI, no logic. The mixin cancels vanilla aiStep for them on the server. */
+    public int spawnStatic(ServerLevel level, List<V3> pts, float yaw) {
+        int n = 0;
+        for (V3 p : pts) {
+            EnderDragon e = dragonType(level).create(level, EntitySpawnReason.COMMAND);
+            if (e == null) continue;
+            e.setPos(p.x(), p.y(), p.z());
+            e.setYRot(yaw);
+            e.yBodyRot = yaw;
+            e.yHeadRot = yaw;
+            e.setNoGravity(true);
+            e.setSilent(true);
+            e.setPersistenceRequired();
+            e.setDeltaMovement(0.8, 0, 0);   // the client animates wing flapping from movement speed
+            e.addTag(TAG_STATIC);
+            level.addFreshEntity(e);
+            n++;
+        }
+        return n;
+    }
+
+    /** Removes every loaded static dragon in every dimension. */
+    public int clearStatic() {
+        int n = 0;
+        for (ServerLevel lvl : server.getAllLevels()) {
+            for (EnderDragon e : lvl.getEntities(EntityTypeTest.forClass(EnderDragon.class), SwarmMod::isStatic)) {
+                e.discard();
+                n++;
+            }
+        }
+        return n;
     }
 
     private static V3 capPitch(V3 d, double maxY) {

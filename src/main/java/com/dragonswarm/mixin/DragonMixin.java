@@ -19,7 +19,7 @@ public abstract class DragonMixin {
     @Inject(method = "aiStep", at = @At("HEAD"), cancellable = true)
     private void dragonswarm$skipVanillaAi(CallbackInfo ci) {
         EnderDragon self = (EnderDragon) (Object) this;
-        if (!self.level().isClientSide() && SwarmMod.isSwarm(self)) ci.cancel();
+        if (!self.level().isClientSide() && (SwarmMod.isSwarm(self) || SwarmMod.isStatic(self))) ci.cancel();
     }
 
     /** Skip the 200-tick vanilla death (XP, portal). SwarmManager runs the short 40-60 tick version. */
