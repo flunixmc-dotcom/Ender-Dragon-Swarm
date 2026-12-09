@@ -168,7 +168,7 @@ public final class SwarmManager {
 
     private List<V3> triangle(int count, V3 at, boolean crammed, long layoutSeed) {
         int rows = 0;
-        while (rows * (rows + 1) / 2 < count) rows++;
+        while ((long) rows * (rows + 1) / 2 < count) rows++;
         double s = crammed ? 6 : 16;
         List<double[]> local = new ArrayList<>();
         outer:

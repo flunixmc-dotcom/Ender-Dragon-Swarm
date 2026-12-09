@@ -48,7 +48,7 @@ public final class SwarmConfig {
     public double growlRange = 96;
 
     // Caps / death / xp
-    public int totalDragonCap = 500;
+    public int totalDragonCap = Integer.MAX_VALUE;
     public int deathTicksMin = 200, deathTicksMax = 200;   // vanilla dragon death length
     public boolean portalDependent = true;               // open the exit portal when the last dragon dies
     public int xpPerDragon = 500;

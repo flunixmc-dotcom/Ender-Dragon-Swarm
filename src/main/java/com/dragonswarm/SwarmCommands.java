@@ -75,7 +75,7 @@ public final class SwarmCommands {
     // ---- /enderdragon spawn <count> [<x y z>] [triangle|crammed] [layoutSeed] -----------------
 
     private static LiteralArgumentBuilder<CommandSourceStack> spawn() {
-        RequiredArgumentBuilder<CommandSourceStack, Integer> count = argument("count", IntegerArgumentType.integer(1, 500));
+        RequiredArgumentBuilder<CommandSourceStack, Integer> count = argument("count", IntegerArgumentType.integer(1));
         count.executes(c -> doSpawn(c, null, "triangle", 0));
         // spawn <count> <layout> [seed]
         count.then(layoutArg().executes(c -> doSpawn(c, null, StringArgumentType.getString(c, "layout"), 0))
@@ -153,7 +153,7 @@ public final class SwarmCommands {
                     msg(c, m.cfg.groupOffset == 0 ? "Shuffling disabled (single-swarm mode)." : "Shuffle multiplier " + m.cfg.groupOffset);
                     return 1;
                 })))
-                .then(literal("distance_offset").then(argument("value", IntegerArgumentType.integer(1, 300)).executes(c -> {
+                .then(literal("distance_offset").then(argument("value", IntegerArgumentType.integer(1)).executes(c -> {
                     SwarmManager m = need(c);
                     if (m == null) return 0;
                     m.cfg.distanceOffset = IntegerArgumentType.getInteger(c, "value");
@@ -251,9 +251,9 @@ public final class SwarmCommands {
     private static LiteralArgumentBuilder<CommandSourceStack> staticDragons() {
         RequiredArgumentBuilder<CommandSourceStack, String> shape = argument("shape", StringArgumentType.word())
                 .suggests((c, b) -> SharedSuggestionProvider.suggest(STATIC_SHAPES, b));
-        shape.executes(c -> doStatic(c, 36, false));
-        shape.then(literal("vertical").executes(c -> doStatic(c, 36, true)));
-        shape.then(argument("spacing", IntegerArgumentType.integer(8, 200))
+        shape.executes(c -> doStatic(c, 18, false));
+        shape.then(literal("vertical").executes(c -> doStatic(c, 18, true)));
+        shape.then(argument("spacing", IntegerArgumentType.integer(2, 200))
                 .executes(c -> doStatic(c, IntegerArgumentType.getInteger(c, "spacing"), false))
                 .then(literal("vertical").executes(c -> doStatic(c, IntegerArgumentType.getInteger(c, "spacing"), true))));
         return literal("enderdragonstatic").requires(perm())
@@ -264,7 +264,7 @@ public final class SwarmCommands {
                     msg(c, "Removed " + n + " static dragons (loaded ones only).");
                     return n;
                 }))
-                .then(argument("count", IntegerArgumentType.integer(1, 300))
+                .then(argument("count", IntegerArgumentType.integer(1))
                         .then(literal("facing")
                                 .then(argument("direction", StringArgumentType.word())
                                         .suggests((c, b) -> SharedSuggestionProvider.suggest(STATIC_DIRS, b))
@@ -341,7 +341,7 @@ public final class SwarmCommands {
             }
             case "triangle" -> {
                 int rowsN = 0;
-                while (rowsN * (rowsN + 1) / 2 < n) rowsN++;
+                while ((long) rowsN * (rowsN + 1) / 2 < n) rowsN++;
                 int placed = 0;
                 for (int k = 0; k < rowsN && placed < n; k++) {
                     int cnt = rowsN - k;
