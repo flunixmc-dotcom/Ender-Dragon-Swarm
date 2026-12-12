@@ -64,6 +64,8 @@ public final class SwarmManager {
     private int nextGroupId = 0, nextIndex = 0;
     private long epochStart = 0;
     private boolean started = false;
+    private final Map<UUID, V3> lastPlayerPos = new HashMap<>();
+    private final Map<UUID, V3> playerVel = new HashMap<>();
 
     public SwarmManager(MinecraftServer server) {
         this.server = server;
@@ -90,6 +92,7 @@ public final class SwarmManager {
 
     public int enqueueSpawn(ServerLevel level, V3 at, boolean crammed, long layoutSeed, int count) {
         if (alive() == 0) state.totalSpawned = 0;   // fresh fight
+        state.fightActive = true;                   // /enderdragon spawn starts the fight
         int room = cfg.totalDragonCap - alive();
         count = Math.max(0, Math.min(count, room));
         if (count == 0) return 0;
@@ -140,6 +143,7 @@ public final class SwarmManager {
             removed++;
         }
         state.totalSpawned = all ? 0 : Math.max(0, state.totalSpawned - removed);
+        if (alive() == 0) state.fightActive = false;   // despawned, not defeated: nothing opens
         return removed;
     }
 
@@ -220,6 +224,11 @@ public final class SwarmManager {
         if (now % 40 == 0) adopt(level, now);
 
         List<ServerPlayer> players = level.players();
+        for (ServerPlayer pl : players) {
+            V3 cur = new V3(pl.getX(), pl.getY(), pl.getZ());
+            V3 prev = lastPlayerPos.put(pl.getUUID(), cur);
+            if (prev != null) playerVel.put(pl.getUUID(), cur.sub(prev));
+        }
 
         if (now >= state.nextEpochTick) {
             state.epoch++;
@@ -229,6 +238,7 @@ public final class SwarmManager {
         }
 
         processSpawns(level, now);
+        if (!state.frozen && now % 10 == 0) updateHunters(now, players);
         if (!state.frozen && now % 2 == 0) updateParents(now, players);
         if (now % 3 == 0) rebuildGrid();
         budget.beginTick(cfg, now);
@@ -251,7 +261,7 @@ public final class SwarmManager {
                 }
                 continue;
             }
-            if (d.entity.isDeadOrDying()) { startDeath(d, now); continue; }
+            if (d.entity.isDeadOrDying() || d.entity.getHealth() <= 1.0f) { startDeath(d, now); continue; }
             if (state.frozen) continue;
 
             ServerPlayer near = nearestPlayer(players, d.pos);
@@ -296,8 +306,9 @@ public final class SwarmManager {
         if (now % 20 == 0) {
             if (!state.frozen) { mergeSmallGroups(); shufflePool(now); }
             healFromCrystals(level);
+            removeVanillaDragons(level);
         }
-        if (now % 10 == 0) bar.update(server, level, alive(), state.totalSpawned);
+        if (now % 10 == 0) bar.update(server, level, alive(), state.fightActive ? state.totalSpawned : 0);
         if (now % 5 == 0) limitClouds(level);
         if (now % 1200 == 0) save();
     }
@@ -361,10 +372,10 @@ public final class SwarmManager {
     private void updateParents(long now, List<ServerPlayer> players) {
         for (SwarmParent p : parents.values()) {
             boolean chase = p.mode == SwarmParent.Mode.CHASE;
-            if (chase && now >= p.chaseEnd) { p.mode = SwarmParent.Mode.ROAM; chase = false; }
+            if (chase && now >= p.chaseEnd) { p.mode = SwarmParent.Mode.ROAM; chase = false; p.hunting = false; p.huntTarget = null; }
             p.tighten += ((chase ? 0.7 : 1.0) - p.tighten) * 0.05;
             if (chase) {
-                ServerPlayer pl = nearestPlayer(players, p.pos);
+                ServerPlayer pl = p.hunting ? playerById(players, p.huntTarget) : nearestPlayer(players, p.pos);
                 if (pl != null) p.waypoint = bounds.clampPoint(new V3(pl.getX(), pl.getY() + 4, pl.getZ()));
                 else { p.mode = SwarmParent.Mode.ROAM; chase = false; }
             }
@@ -373,8 +384,8 @@ public final class SwarmManager {
                 if (close || now >= p.nextWaypointTick) pickWaypoint(p, now);
             }
             V3 desired = p.waypoint.sub(p.pos);
-            double speed = chase ? Math.min(p.speed * 1.3, 0.85) : p.speed;
-            V3 dir = capPitch(V3.turnToward(p.vel, desired, Math.toRadians(1.5) * 2), 0.55);
+            double speed = chase ? (p.hunting ? cfg.hunterSpeed : Math.min(p.speed * 1.3, 0.85)) : p.speed;
+            V3 dir = capPitch(V3.turnToward(p.vel, desired, Math.toRadians(p.hunting ? 4.0 : 1.5) * 2), p.hunting ? 0.9 : 0.55);
             p.vel = dir.mul(speed);
             p.pos = bounds.clampPoint(p.pos.add(p.vel.mul(2)));
             double minAnchorY = groundY(p.pos.x(), p.pos.z()) + 25;
@@ -399,6 +410,7 @@ public final class SwarmManager {
         }
         d.aim = d.aim.add(d.aimTarget.sub(d.aim).mul(Math.min(1.0, 0.02 * step)));
 
+        boolean hunting = false;
         V3 want;
         if (d.mode == DragonData.Mode.SHUFFLE) {
             SwarmParent tp = parents.get(d.shuffleTarget);
@@ -426,6 +438,15 @@ public final class SwarmManager {
             V3 to = target.sub(d.pos);
             double dist = to.len();
             want = p.vel.add(to.norm().mul(Math.min(dist * 0.08, d.speed)));
+            if (p.hunting && p.huntTarget != null) {   // squad dragons dive straight at the player, leading the target
+                net.minecraft.world.entity.player.Player hp = level.getPlayerByUUID(p.huntTarget);
+                if (hp != null) {
+                    V3 pv = playerVel.getOrDefault(p.huntTarget, V3.ZERO);
+                    V3 tgt = new V3(hp.getX() + pv.x() * 10, hp.getY() + 1 + pv.y() * 10, hp.getZ() + pv.z() * 10).add(d.aim.mul(0.3));
+                    want = tgt.sub(d.pos).norm().mul(d.speed * cfg.hunterBoost);
+                    hunting = true;
+                }
+            }
         }
 
         // Separation from neighbours inside the awareness radius.
@@ -442,16 +463,16 @@ public final class SwarmManager {
         V3 desired = want.add(sep[0].mul(1.2)).add(bounds.push(d.pos).mul(2.5)).add(terrainPush(level, d).mul(1.5));
 
         // Turn with a capped rate, then move at the dragon's speed.
-        double maxAng = Math.toRadians(cfg.maxTurnDegPerTick) * step;
+        double maxAng = Math.toRadians(cfg.maxTurnDegPerTick * (hunting ? 2.0 : 1.0)) * step;
         double curSpeed = d.vel.len();
-        double tgtSpeed = Math.max(0.35, Math.min(d.speed, desired.len()));
-        V3 dir = capPitch(curSpeed < 0.01 ? desired.norm() : V3.turnToward(d.vel, desired, maxAng), 0.6);
+        double tgtSpeed = Math.max(0.35, Math.min(hunting ? d.speed * cfg.hunterBoost : d.speed, desired.len()));
+        V3 dir = capPitch(curSpeed < 0.01 ? desired.norm() : V3.turnToward(d.vel, desired, maxAng), hunting ? 0.95 : 0.6);
         double sp = curSpeed < 0.01 ? tgtSpeed : curSpeed + Math.max(-0.05 * step, Math.min(0.05 * step, tgtSpeed - curSpeed));
         d.vel = dir.mul(sp);
 
         V3 np = d.pos.add(d.vel.mul(step));
-        if (solidAt(level, np)) {   // never move into a solid block: climb instead
-            np = d.pos.add(new V3(0, 0.6 * step, 0));
+        if (pathBlocked(level, d.pos, np, d.vel)) {   // never move into a solid block: climb instead
+            np = d.pos.add(new V3(0, (blockedAt(level, d.pos, d.vel) ? 1.2 : 0.6) * step, 0));
             d.vel = new V3(d.vel.x() * 0.3, 0.6, d.vel.z() * 0.3);
         }
         if (!bounds.inside(np)) {                // hard safety clamp, should rarely run
@@ -759,10 +780,17 @@ public final class SwarmManager {
 
     /** One manager heals every dragon instead of every dragon scanning for crystals. */
     private void healFromCrystals(ServerLevel level) {
-        if (level.getEntities(EntityTypeTest.forClass(EndCrystal.class), c -> true).isEmpty()) return;
+        if (!state.fightActive) return;
+        List<? extends EndCrystal> crystals = level.getEntities(EntityTypeTest.forClass(EndCrystal.class), c -> true);
+        if (crystals.isEmpty()) return;
+        double r2 = cfg.crystalHealRange * cfg.crystalHealRange;
         float amt = (float) cfg.crystalHealPerSecond;
         for (DragonData d : list) {
-            if (!d.dying && !d.entity.isDeadOrDying() && d.entity.getHealth() < d.entity.getMaxHealth()) d.entity.heal(amt);
+            if (d.dying || d.entity.isDeadOrDying() || d.entity.getHealth() >= d.entity.getMaxHealth()) continue;
+            for (EndCrystal c : crystals) {
+                double dx = c.getX() - d.pos.x(), dy = c.getY() - d.pos.y(), dz = c.getZ() - d.pos.z();
+                if (dx * dx + dy * dy + dz * dz <= r2) { d.entity.heal(amt); break; }
+            }
         }
     }
 
@@ -772,6 +800,7 @@ public final class SwarmManager {
 
     private void startDeath(DragonData d, long now) {
         d.dying = true;
+        d.entity.setHealth(0f);   // vanilla clamps lethal hits to 1 HP and stalls; finish the dragon
         // Vanilla death sound (vanilla plays it for the whole dimension; 12.0 volume carries ~190 blocks).
         d.entity.level().playSound(null, d.pos.x(), d.pos.y(), d.pos.z(), SoundEvents.ENDER_DRAGON_DEATH, SoundSource.HOSTILE, 12.0f, 1.0f);
         d.deathStart = now;
@@ -793,7 +822,7 @@ public final class SwarmManager {
         giveXp(level, d, players);
         d.entity.discard();
         state.kills++;
-        if (cfg.portalDependent && alive() == 0 && state.totalSpawned > 0) openPortal(level);
+        if (state.fightActive && alive() == 0 && state.totalSpawned > 0) endFight(level, cfg.portalDependent);
         return true;
     }
 
@@ -821,12 +850,18 @@ public final class SwarmManager {
         }
     }
 
-    /** Builds the exit portal and dragon egg by hand (no worldgen helper needed). Test with /enderdragon portal. */
-    private void openPortal(ServerLevel level) {
-        if (state.portalOpen) return;
-        state.portalOpen = true;
-        int cx = (int) cfg.centerX, cz = (int) cfg.centerZ;
-        int y = level.getHeight(Heightmap.Types.MOTION_BLOCKING, cx, cz);
+    /** Y of the fountain's bottom layer (cached the first time it is needed). */
+    private int fountainY(ServerLevel level) {
+        if (!state.portalYKnown) {
+            state.portalY = level.getHeight(Heightmap.Types.MOTION_BLOCKING, (int) cfg.centerX, (int) cfg.centerZ);
+            state.portalYKnown = true;
+        }
+        return state.portalY;
+    }
+
+    /** Builds the exit-portal fountain. open = portal blocks inside; closed = solid bedrock inside. */
+    public void setPortal(ServerLevel level, boolean open) {
+        int cx = (int) cfg.centerX, cz = (int) cfg.centerZ, y = fountainY(level);
         for (int dx = -4; dx <= 4; dx++) {
             for (int dz = -4; dz <= 4; dz++) {
                 double dist = Math.sqrt(dx * dx + dz * dz);
@@ -834,11 +869,55 @@ public final class SwarmManager {
                 BlockPos at = new BlockPos(cx + dx, y, cz + dz);
                 level.setBlockAndUpdate(at.below(), Blocks.BEDROCK.defaultBlockState());
                 if (dx == 0 && dz == 0) continue;
-                level.setBlockAndUpdate(at, dist > 2.5 ? Blocks.BEDROCK.defaultBlockState() : Blocks.END_PORTAL.defaultBlockState());
+                level.setBlockAndUpdate(at, (dist > 2.5 || !open) ? Blocks.BEDROCK.defaultBlockState() : Blocks.END_PORTAL.defaultBlockState());
             }
         }
         for (int i = 0; i < 4; i++) level.setBlockAndUpdate(new BlockPos(cx, y + i, cz), Blocks.BEDROCK.defaultBlockState());
-        level.setBlockAndUpdate(new BlockPos(cx, y + 4, cz), Blocks.DRAGON_EGG.defaultBlockState());
+        state.portalOpen = open;
+    }
+
+    /** Dragon egg on top of the fountain pillar (builds the closed fountain first if needed). */
+    public void setEgg(ServerLevel level, boolean present) {
+        setPortal(level, state.portalOpen);
+        BlockPos at = new BlockPos((int) cfg.centerX, fountainY(level) + 4, (int) cfg.centerZ);
+        level.setBlockAndUpdate(at, present ? Blocks.DRAGON_EGG.defaultBlockState() : Blocks.AIR.defaultBlockState());
+    }
+
+    /** Opens (builds) or closes (removes) the first `count` of the 20 end gateways on the ring of radius 96. */
+    public int setGateways(ServerLevel level, boolean open, int count) {
+        int n = 0;
+        for (int i = 0; i < 20 && n < count; i++) {
+            double ang = 2 * Math.PI * i / 20.0;
+            BlockPos o = new BlockPos((int) Math.floor(cfg.centerX + 96 * Math.cos(ang)), 75, (int) Math.floor(cfg.centerZ + 96 * Math.sin(ang)));
+            for (int dx = -1; dx <= 1; dx++) {
+                for (int dy = -2; dy <= 2; dy++) {
+                    for (int dz = -1; dz <= 1; dz++) {
+                        boolean mx = dx == 0, my = dy == 0, mz = dz == 0, cap = Math.abs(dy) == 2;
+                        BlockState st;
+                        if (!open) st = Blocks.AIR.defaultBlockState();
+                        else if (mx && my && mz) st = Blocks.END_GATEWAY.defaultBlockState();
+                        else if (my) st = Blocks.AIR.defaultBlockState();
+                        else if (cap && mx && mz) st = Blocks.BEDROCK.defaultBlockState();
+                        else if ((mx || mz) && !cap) st = Blocks.BEDROCK.defaultBlockState();
+                        else st = Blocks.AIR.defaultBlockState();
+                        level.setBlockAndUpdate(o.offset(dx, dy, dz), st);
+                    }
+                }
+            }
+            n++;
+        }
+        return n;
+    }
+
+    /** Ends the fight. openThings = open the exit portal and spawn the egg, like the vanilla first kill. */
+    public void endFight(ServerLevel level, boolean openThings) {
+        state.fightActive = false;
+        if (openThings) openPortal(level);
+    }
+
+    private void openPortal(ServerLevel level) {
+        setPortal(level, true);
+        setEgg(level, true);
         for (ServerPlayer p : level.players()) p.sendSystemMessage(Component.literal("[Dragon Swarm] The exit portal has opened."));
     }
 
@@ -889,7 +968,7 @@ public final class SwarmManager {
         V3 push = V3.ZERO;
         double[] looks = {10, 22, 36};
         for (int i = 0; i < looks.length; i++) {
-            if (solidAt(level, d.pos.add(dir.mul(looks[i])))) {
+            if (blockedAt(level, d.pos.add(dir.mul(looks[i] * Math.max(1.0, d.vel.len()))), dir)) {
                 double w = 1.0 - i * 0.3;
                 push = push.add(new V3(0, 1.5 * w, 0)).add(new V3(-dir.x(), 0, -dir.z()).mul(1.0 * w));
             }
@@ -929,6 +1008,71 @@ public final class SwarmManager {
             }
         }
         return n;
+    }
+
+    private static ServerPlayer playerById(List<ServerPlayer> players, UUID id) {
+        if (id == null) return null;
+        for (ServerPlayer p : players) if (p.getUUID().equals(id)) return p;
+        return null;
+    }
+
+    /** While a player is above hunterAboveY, keep about hunterCount dragons (whole groups) hunting them. */
+    private void updateHunters(long now, List<ServerPlayer> players) {
+        for (ServerPlayer pl : players) {
+            if (pl.isSpectator() || pl.getY() <= cfg.hunterAboveY) continue;
+            UUID id = pl.getUUID();
+            int assigned = 0;
+            for (SwarmParent p : parents.values()) {
+                if (p.hunting && id.equals(p.huntTarget)) { assigned += p.members.size(); p.chaseEnd = now + 200; }
+            }
+            if (assigned >= cfg.hunterCount) continue;
+            V3 pp = new V3(pl.getX(), pl.getY(), pl.getZ());
+            List<SwarmParent> free = new ArrayList<>();
+            for (SwarmParent p : parents.values()) if (!p.hunting && !p.members.isEmpty()) free.add(p);
+            free.sort(Comparator.comparingDouble(p -> p.pos.distSq(pp)));
+            for (SwarmParent p : free) {
+                if (assigned >= cfg.hunterCount) break;
+                p.hunting = true;
+                p.huntTarget = id;
+                p.mode = SwarmParent.Mode.CHASE;
+                p.chaseEnd = now + 200;
+                assigned += p.members.size();
+            }
+        }
+    }
+
+    /** Fallback only: removes the default vanilla dragon if the fight-blocker mixin is not detected. */
+    private void removeVanillaDragons(ServerLevel level) {
+        if (SwarmMod.fightMixinWorking || !cfg.removeVanillaDragon) return;
+        for (EnderDragon e : level.getEntities(EntityTypeTest.forClass(EnderDragon.class),
+                x -> !SwarmMod.isSwarm(x) && !SwarmMod.isStatic(x))) {
+            e.discard();
+        }
+    }
+
+    /** True if any part of a dragon centred at p (head, tail, wings, body) would be inside a solid block. */
+    private boolean blockedAt(ServerLevel level, V3 p, V3 dir) {
+        V3 f = new V3(dir.x(), 0, dir.z()).norm();
+        if (f.lenSq() < 1e-6) f = new V3(0, 0, 1);
+        V3 r = new V3(-f.z(), 0, f.x());
+        return solidAt(level, p)
+                || solidAt(level, p.add(f.mul(7)))
+                || solidAt(level, p.add(f.mul(-9)))
+                || solidAt(level, p.add(r.mul(5)))
+                || solidAt(level, p.add(r.mul(-5)))
+                || solidAt(level, p.add(new V3(0, -2, 0)))
+                || solidAt(level, p.add(new V3(0, 3, 0)));
+    }
+
+    /** Samples the whole move every 3 blocks so thin walls cannot be skipped. */
+    private boolean pathBlocked(ServerLevel level, V3 from, V3 to, V3 heading) {
+        V3 seg = to.sub(from);
+        int n = Math.max(1, (int) Math.ceil(seg.len() / 3.0));
+        V3 h = seg.lenSq() < 1e-6 ? heading : seg;
+        for (int i = 1; i <= n; i++) {
+            if (blockedAt(level, from.add(seg.mul((double) i / n)), h)) return true;
+        }
+        return false;
     }
 
     private static V3 capPitch(V3 d, double maxY) {

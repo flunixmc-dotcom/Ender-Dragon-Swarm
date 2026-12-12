@@ -21,6 +21,8 @@ public final class SwarmParent {
     public double cruiseY = 200;
     public long nextWaypointTick;
     public int wpCount;
+    public boolean hunting;
+    public java.util.UUID huntTarget;
     public int pending;               // dragons queued to spawn into this group
     public final List<DragonData> members = new ArrayList<>();
 

@@ -26,6 +26,9 @@ public final class SwarmState {
     public int kills;
     public boolean portalOpen;
     public int cfgVersion;
+    public boolean fightActive;
+    public int portalY;
+    public boolean portalYKnown;
 
     private static Path file(MinecraftServer s) {
         return s.getWorldPath(LevelResource.ROOT).resolve("dragonswarm.json");
@@ -44,6 +47,7 @@ public final class SwarmState {
         if (st.cfgVersion < 3) { st.cfg.chaseMinY = -30; st.cfg.chaseMaxY = 80; st.cfgVersion = 3; }
         if (st.cfgVersion < 4) { st.cfg.deathTicksMin = 200; st.cfg.deathTicksMax = 200; st.cfgVersion = 4; }
         if (st.cfgVersion < 5) { st.cfg.totalDragonCap = Integer.MAX_VALUE; st.cfgVersion = 5; }
+        if (st.cfgVersion < 6) { st.cfg.weaponDamageMultiplier = 1.0; st.cfgVersion = 6; }
         if (st.cfg == null) st.cfg = new SwarmConfig();
         if (!st.seedInitialized) {
             st.seed = SwarmRandom.mix(System.nanoTime() ^ System.currentTimeMillis());

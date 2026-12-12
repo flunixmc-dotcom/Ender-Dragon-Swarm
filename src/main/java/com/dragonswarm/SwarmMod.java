@@ -18,6 +18,8 @@ public class SwarmMod implements ModInitializer {
     public static final Logger LOG = LoggerFactory.getLogger(ID);
 
     private static SwarmManager manager;
+    /** Set by the fight-blocker mixin the first time it runs. */
+    public static volatile boolean fightMixinWorking;
 
     public static SwarmManager manager() { return manager; }
 

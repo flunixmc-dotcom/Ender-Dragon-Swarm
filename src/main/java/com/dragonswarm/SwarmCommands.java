@@ -62,6 +62,16 @@ public final class SwarmCommands {
                     if (m != null) m.forceOpenPortal();
                     return 1;
                 }))
+                .then(literal("hunters")
+                        .then(argument("aboveY", IntegerArgumentType.integer(-64, 2000))
+                                .then(argument("count", IntegerArgumentType.integer(0)).executes(c -> {
+                                    SwarmManager m = need(c);
+                                    if (m == null) return 0;
+                                    m.cfg.hunterAboveY = IntegerArgumentType.getInteger(c, "aboveY");
+                                    m.cfg.hunterCount = IntegerArgumentType.getInteger(c, "count");
+                                    msg(c, "About " + m.cfg.hunterCount + " dragons hunt you while you are above Y " + (int) m.cfg.hunterAboveY + ".");
+                                    return 1;
+                                }))))
                 .then(parentnumber())
                 .then(range())
                 .then(globalrandom())
@@ -70,6 +80,7 @@ public final class SwarmCommands {
         d.register(range());
         d.register(globalrandom());
         d.register(staticDragons());
+        d.register(endFight());
     }
 
     // ---- /enderdragon spawn <count> [<x y z>] [triangle|crammed] [layoutSeed] -----------------
@@ -362,6 +373,80 @@ public final class SwarmCommands {
             }
         }
         return out;
+    }
+
+    // ---- /endfight start|stop|end|status|portal|egg|gateways ---------------------------------
+
+    private static LiteralArgumentBuilder<CommandSourceStack> endFight() {
+        return literal("endfight").requires(perm())
+                .then(literal("start").executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.state.fightActive = true;
+                    msg(c, "End fight started: boss bar, crystal healing and the end-of-fight portal are on.");
+                    return 1;
+                }))
+                .then(literal("stop").executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    m.state.fightActive = false;
+                    msg(c, "End fight stopped. Nothing opens. Dragons stay (remove them with /enderdragon despawn).");
+                    return 1;
+                }))
+                .then(literal("end").executes(c -> {
+                    SwarmManager m = need(c);
+                    ServerLevel end = c.getSource().getServer().getLevel(Level.END);
+                    if (m == null || end == null) return 0;
+                    m.endFight(end, true);
+                    msg(c, "End fight ended: exit portal and dragon egg opened.");
+                    return 1;
+                }))
+                .then(literal("status").executes(c -> {
+                    SwarmManager m = need(c);
+                    if (m == null) return 0;
+                    msg(c, "fight=" + (m.state.fightActive ? "ACTIVE" : "off") + " alive=" + m.alive()
+                            + " portalOpen=" + m.state.portalOpen
+                            + " vanillaFightBlocked=" + (SwarmMod.fightMixinWorking ? "yes" : "NOT DETECTED"));
+                    return 1;
+                }))
+                .then(literal("portal")
+                        .then(literal("open").executes(c -> portalCmd(c, true)))
+                        .then(literal("close").executes(c -> portalCmd(c, false))))
+                .then(literal("egg")
+                        .then(literal("spawn").executes(c -> eggCmd(c, true)))
+                        .then(literal("remove").executes(c -> eggCmd(c, false))))
+                .then(literal("gateways")
+                        .then(literal("open").executes(c -> gatewayCmd(c, true, 20))
+                                .then(argument("count", IntegerArgumentType.integer(1, 20))
+                                        .executes(c -> gatewayCmd(c, true, IntegerArgumentType.getInteger(c, "count")))))
+                        .then(literal("close").executes(c -> gatewayCmd(c, false, 20))));
+    }
+
+    private static int portalCmd(CommandContext<CommandSourceStack> c, boolean open) {
+        SwarmManager m = need(c);
+        ServerLevel end = c.getSource().getServer().getLevel(Level.END);
+        if (m == null || end == null) return 0;
+        m.setPortal(end, open);
+        msg(c, open ? "Exit portal opened." : "Exit portal closed.");
+        return 1;
+    }
+
+    private static int eggCmd(CommandContext<CommandSourceStack> c, boolean present) {
+        SwarmManager m = need(c);
+        ServerLevel end = c.getSource().getServer().getLevel(Level.END);
+        if (m == null || end == null) return 0;
+        m.setEgg(end, present);
+        msg(c, present ? "Dragon egg placed on the fountain." : "Dragon egg removed.");
+        return 1;
+    }
+
+    private static int gatewayCmd(CommandContext<CommandSourceStack> c, boolean open, int count) {
+        SwarmManager m = need(c);
+        ServerLevel end = c.getSource().getServer().getLevel(Level.END);
+        if (m == null || end == null) return 0;
+        int n = m.setGateways(end, open, count);
+        msg(c, (open ? "Opened " : "Closed ") + n + " end gateways.");
+        return n;
     }
 
     private static SwarmManager need(CommandContext<CommandSourceStack> c) {

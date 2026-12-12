@@ -53,6 +53,12 @@ public final class SwarmConfig {
     public boolean portalDependent = true;               // open the exit portal when the last dragon dies
     public int xpPerDragon = 500;
     public double crystalHealPerSecond = 2.0;
-    public double weaponDamageMultiplier = 1.5;   // player damage to swarm dragons
+    public double weaponDamageMultiplier = 1.0;   // player damage to swarm dragons
     public double blockBreakChance = 0.015;       // chance per touched block
+    public double hunterAboveY = 100;             // above this Y, a hunter squad is sent after the player
+    public int hunterCount = 40;                  // dragons in the squad
+    public double hunterSpeed = 1.5;              // squad anchor speed (blocks/tick)
+    public double hunterBoost = 1.6;              // squad dragons may fly this much faster than normal
+    public double crystalHealRange = 32;          // vanilla: only dragons near a crystal heal
+    public boolean removeVanillaDragon = true;    // fallback if the fight blocker is not detected
 }
